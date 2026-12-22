@@ -124,7 +124,7 @@ struct PlayerFields {
     bool m_stateRingJump{};
     bool m_wasJumpBuffered{};
     bool m_wasRobotJump{};
-    unsigned char m_stateJumpBuffered{};
+    bool m_stateJumpBuffered{};
     bool m_statePreJump{};
     bool m_touchedRing{};
     bool m_touchedCustomRing{};
@@ -159,9 +159,9 @@ struct PlayerFields {
     int m_groundObjectMaterial{};
     float m_vehicleSize{};
     float m_playerSpeed{};
-    cocos2d::CCPoint m_shipRotation{};
+    cocos2d::CCPoint m_lastPlayerPos{};
     cocos2d::CCPoint m_lastPortalPos{};
-    float m_unkUnused3{};
+    float m_lastRotation{};
     bool m_touchingGround{};
     double m_lastLandTime{};
     float m_decelerationRamp{};
@@ -193,11 +193,8 @@ struct PlayerFields {
     float m_followSampleTimer{};
     int m_stateOnGround{};
     float m_unusedFloatA80{};
-    unsigned char m_stateNoStickX{};
-    unsigned char m_stateNoStickY{};
-    unsigned char m_stateUnk2{};
-    int m_stateBoostX{};
     int m_stateBoostY{};
+    int m_stateBoostX{};
     int m_stateNoWallPush{};
     int m_stateScale{};
     double m_platformerXVelocity{};
@@ -213,6 +210,7 @@ struct PlayerFields {
     bool m_isOnIce{};
     double m_platformRideTime{};
     bool m_wasTouchingGround{};
+    bool m_wasCollidingTopOrBottom{};
     int m_slopeJumpCount{};
     double m_slopeJumpResetTime{};
     double m_changedDirectionsTime{};
@@ -407,9 +405,9 @@ inline void savePlayerFields(PlayerObject* p, PlayerFields& s) {
     s.m_groundObjectMaterial = p->m_groundObjectMaterial;
     s.m_vehicleSize = p->m_vehicleSize;
     s.m_playerSpeed = p->m_playerSpeed;
-    s.m_shipRotation = p->m_shipRotation;
+    s.m_lastPlayerPos = p->m_lastPlayerPos;
     s.m_lastPortalPos = p->m_lastPortalPos;
-    s.m_unkUnused3 = p->m_unkUnused3;
+    s.m_lastRotation = p->m_lastRotation;
     s.m_touchingGround = p->m_touchingGround;
     s.m_lastLandTime = p->m_lastLandTime;
     s.m_decelerationRamp = p->m_decelerationRamp;
@@ -441,11 +439,8 @@ inline void savePlayerFields(PlayerObject* p, PlayerFields& s) {
     s.m_followSampleTimer = p->m_followSampleTimer;
     s.m_stateOnGround = p->m_stateOnGround;
     s.m_unusedFloatA80 = p->m_unusedFloatA80;
-    s.m_stateNoStickX = p->m_stateNoStickX;
-    s.m_stateNoStickY = p->m_stateNoStickY;
-    s.m_stateUnk2 = p->m_stateUnk2;
-    s.m_stateBoostX = p->m_stateBoostX;
     s.m_stateBoostY = p->m_stateBoostY;
+    s.m_stateBoostX = p->m_stateBoostX;
     s.m_stateNoWallPush = p->m_stateNoWallPush;
     s.m_stateScale = p->m_stateScale;
     s.m_platformerXVelocity = p->m_platformerXVelocity;
@@ -461,6 +456,7 @@ inline void savePlayerFields(PlayerObject* p, PlayerFields& s) {
     s.m_isOnIce = p->m_isOnIce;
     s.m_platformRideTime = p->m_platformRideTime;
     s.m_wasTouchingGround = p->m_wasTouchingGround;
+    s.m_wasCollidingTopOrBottom = p->m_wasCollidingTopOrBottom;
     s.m_slopeJumpCount = p->m_slopeJumpCount;
     s.m_slopeJumpResetTime = p->m_slopeJumpResetTime;
     s.m_changedDirectionsTime = p->m_changedDirectionsTime;
@@ -655,9 +651,9 @@ inline void loadPlayerFields(PlayerObject* p, PlayerFields const& s) {
     p->m_groundObjectMaterial = s.m_groundObjectMaterial;
     p->m_vehicleSize = s.m_vehicleSize;
     p->m_playerSpeed = s.m_playerSpeed;
-    p->m_shipRotation = s.m_shipRotation;
+    p->m_lastPlayerPos = s.m_lastPlayerPos;
     p->m_lastPortalPos = s.m_lastPortalPos;
-    p->m_unkUnused3 = s.m_unkUnused3;
+    p->m_lastRotation = s.m_lastRotation;
     p->m_touchingGround = s.m_touchingGround;
     p->m_lastLandTime = s.m_lastLandTime;
     p->m_decelerationRamp = s.m_decelerationRamp;
@@ -689,11 +685,8 @@ inline void loadPlayerFields(PlayerObject* p, PlayerFields const& s) {
     p->m_followSampleTimer = s.m_followSampleTimer;
     p->m_stateOnGround = s.m_stateOnGround;
     p->m_unusedFloatA80 = s.m_unusedFloatA80;
-    p->m_stateNoStickX = s.m_stateNoStickX;
-    p->m_stateNoStickY = s.m_stateNoStickY;
-    p->m_stateUnk2 = s.m_stateUnk2;
-    p->m_stateBoostX = s.m_stateBoostX;
     p->m_stateBoostY = s.m_stateBoostY;
+    p->m_stateBoostX = s.m_stateBoostX;
     p->m_stateNoWallPush = s.m_stateNoWallPush;
     p->m_stateScale = s.m_stateScale;
     p->m_platformerXVelocity = s.m_platformerXVelocity;
@@ -709,6 +702,7 @@ inline void loadPlayerFields(PlayerObject* p, PlayerFields const& s) {
     p->m_isOnIce = s.m_isOnIce;
     p->m_platformRideTime = s.m_platformRideTime;
     p->m_wasTouchingGround = s.m_wasTouchingGround;
+    p->m_wasCollidingTopOrBottom = s.m_wasCollidingTopOrBottom;
     p->m_slopeJumpCount = s.m_slopeJumpCount;
     p->m_slopeJumpResetTime = s.m_slopeJumpResetTime;
     p->m_changedDirectionsTime = s.m_changedDirectionsTime;
