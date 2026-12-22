@@ -6,6 +6,11 @@ on:
     branches:
       - "main"
 
+# a newer push replaces a build that's still running
+concurrency:
+  group: build
+  cancel-in-progress: true
+
 jobs:
   build:
     strategy:
