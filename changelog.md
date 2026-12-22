@@ -1,3 +1,7 @@
+# v0.5.0
+- Fixed the search getting stuck, most of all in ship parts and on long levels: snapshots were taken in the middle of a tick but loaded between ticks, so every rewind lost part of a tick and the search drifted away from the real level. They are now taken and loaded at the same point.
+- Snapshots also keep the leftover frame time and the player's last position.
+
 # v0.4.0
 - **Play path** button in the pause menu: watch the last path found on a level at normal speed, no other bot needed. It never counts as a completion.
 - Your own clicks are ignored while it searches or plays back.
