@@ -2,7 +2,7 @@
 
 A Geode mod for **Geometry Dash 2.2091 / Geode 6.1.0** (Windows, macOS, Android64)
 that searches a classic-mode level for a sequence of clicks that beats it and saves the
-result as a **`.gdr`** macro. Play the macro back with xdBot or any other bot that reads GDR.
+result as a **`.gdr`** / **`.gdr2`** macro. Play the macro back with xdBot or any other bot that reads GDR.
 
 MIT licensed. Not for the Geode index: Geode doesn't accept AI-written mods there.
 
@@ -11,9 +11,8 @@ MIT licensed. Not for the Geode index: Geode doesn't accept AI-written mods ther
 1. Open a level (normal or practice; practice is turned off automatically).
 2. Press **Alt+J**, or pause and press **Pathfind** in the bottom-left corner.
 3. Watch the top-left label: best %, tries, search depth. Press Alt+J again to stop.
-4. When it beats the level it replays the path from a clean start to check it, then writes
-   `<level>_pathfinder.gdr` to the save folder (default `{gd_dir}/macros`, the same one
-   xdBot loads from).
+4. When it beats the level it replays the path from a clean start to check it, then writes `<level>_pathfinder.gdr` and `.gdr2` to the save folder (default `{gd_dir}/macros`). The `.gdr2` is also copied into Mega Hack's or Eclipse's replay folder if one is found.
+5. Pause and press **Play path** to watch it. This never counts as a completion.
 
 The search doesn't save deaths, percentages or a completion. Attempts and jumps are put back when it stops.
 
@@ -23,20 +22,13 @@ There are two search strategies (setting *Strategy*).
 
 ### Lookahead (default)
 
-The approach is the same as [camila314/pathfinder](https://github.com/camila314/pathfinder)'s.
-This is a separate implementation (that project isn't licensed for redistribution), and it
-runs the real game instead of a standalone physics simulator. Slower per try, but every
-2.2 object and trigger behaves exactly like in-game.
+Started from the same idea as [camila314/pathfinder](https://github.com/camila314/pathfinder) (separate implementation), and runs the real game instead of a physics simulator.
 
-- From the committed point, try up to *tries per step* random patterns of *flips per try*
-  button flips spread over the next *ticks ahead* ticks. The first try of each step adds
-  no flips.
-- Keep the try that survives longest. Stop early once one survives half the lookahead.
-- Commit the first third of it, snapshot there, and repeat.
-- If no try gets 12+ ticks further, roll back. The distance grows each time (+5 ticks,
-  then +55 past 100), never past *furthest point − cap*. The cap grows by 1000 ticks after
-  repeated failures. Past 10000 the search restarts from the beginning (next round). It
-  never gives up.
+- From the committed point, try up to *tries per step* click patterns over the next *ticks ahead* ticks. Most of them change a good earlier try near where it died; the rest are new random patterns.
+- Snapshots along the best try let new tries start close to where they differ.
+- Commit the first third of the best try and repeat, starting from what's left of it.
+- If no try gets 12+ ticks further, roll back a growing distance. It never gives up.
+- **Accuracy: Auto** replays the path from the start every so often, and checks snapshots when stuck. Where they're off, tries start from the beginning (the label says *exact*).
 
 ### Exhaustive
 
@@ -60,7 +52,7 @@ the jump button flips. The bot runs many ticks per rendered frame (see *Time per
   GD's own `PlayerCheckpoint` is lossy.
 - **Verify**: the found path is replayed from `resetLevelFromStart` with no rewinds. If it
   drifts and dies, the bot searches again from there, using snapshots from that clean
-  run (*Max repairs*). *Exact mode* skips snapshots entirely: every try restarts the level.
+  run (*Max repairs*). *Accuracy: Exact* skips snapshots entirely: every try restarts the level.
 
 Input timing matches GDR playback: an input at `frame` F is sent with `handleButton` right
 after the physics step that brings `m_currentProgress` to F. This is the same rule xdBot
@@ -72,13 +64,14 @@ uses for non-xdBot macros.
 |---|---|---|
 | Start / stop | Alt+J | |
 | Strategy | Lookahead | Lookahead or Exhaustive |
-| Lookahead: ticks ahead / tries per step / flips per try | 1000 / 300 / 30 | |
+| Lookahead: ticks ahead / tries per step / flips per try | 1000 / 200 / 30 |                                                     |
+| Resume                                                  | on              | Continue the last search on this level              |
 | Search window | 60 ticks | How far before a death to try new inputs |
 | Tick step | 1 | Try every Nth tick in the window |
 | Skip identical deaths | on | Big speedup; turn off if it gives up too early |
 | Stall budget | 300 tries | Tries without a new best before a branch is dropped |
-| Exact mode | off | Bit-exact but slow on long levels |
-| Time per frame | 14 ms | Search speed vs. smoothness |
+| Accuracy | Auto | Auto, Fast or Exact |
+| Time per frame | 33 ms | Search speed vs. smoothness |
 | Snapshot every N ticks / Max snapshots | 4 / 400 | Memory vs. rewind speed |
 | Max repairs | 20 | Verify, then re-search rounds |
 | Save location / .gdr.json | macros / off | |
@@ -92,7 +85,7 @@ uses for non-xdBot macros.
   RNG seed (xdBot's *Seed* option).
 - Visuals such as the camera, particles and music are wrong while it searches. Music is muted.
 - Start positions work, but the macro then starts from that start position.
-- Built and compile-checked, not yet play-tested.
+- The search is tested in a small stand-in for the game, not in every kind of real level.
 
 ## Building
 

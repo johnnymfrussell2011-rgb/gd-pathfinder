@@ -1,3 +1,10 @@
+# v0.4.0
+- **Play path** button in the pause menu: watch the last path found on a level at normal speed, no other bot needed. It never counts as a completion.
+- Your own clicks are ignored while it searches or plays back.
+- Finds Mega Hack's and Eclipse's replay folders by name, wherever they are inside the bot's own folders.
+- Says how far it got, and whether progress was saved, when you stop it.
+- Clearer label while searching.
+
 # v0.3.0
 - For Geode 6.1.0.
 - Lookahead learns from its best tries instead of only guessing at random, keeps what's left of a good try, and starts tries from snapshots close to where they change.
