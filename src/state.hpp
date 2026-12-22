@@ -1,5 +1,5 @@
 #pragma once
-// Full save/restore of the game at one physics tick.
+// Full save/restore of the game between two physics ticks.
 //
 // GD's own CheckpointObject covers the level (GJGameState, triggers, groups,
 // audio state). Its PlayerCheckpoint is lossy, so each player is also copied
@@ -12,7 +12,7 @@ namespace pf {
 
 struct PlayerState {
     PlayerFields fields;
-    cocos2d::CCPoint nodePos;
+    cocos2d::CCPoint nodePos, lastPos;
     float rotX = 0.f, rotY = 0.f, scaleX = 1.f, scaleY = 1.f;
     bool visible = true;
     double posX = 0.0, posY = 0.0;
@@ -23,6 +23,7 @@ struct PlayerState {
     void save(PlayerObject* p) {
         savePlayerFields(p, fields);
         nodePos = p->getPosition();
+        lastPos = p->m_lastPosition;
         rotX = p->getRotationX();
         rotY = p->getRotationY();
         scaleX = p->getScaleX();
@@ -49,6 +50,7 @@ struct PlayerState {
         p->setScaleY(scaleY);
         p->setVisible(visible);
         loadPlayerFields(p, fields);
+        p->m_lastPosition = lastPos;
         p->m_positionX = posX;
         p->m_positionY = posY;
         p->m_width = width;
@@ -70,6 +72,8 @@ struct Snapshot {
     geode::Ref<CheckpointObject> checkpoint;
     PlayerState p1, p2;
     uint64_t seed = 0;
+    double extraDelta = 0.0; // time left over from the last tick
+    int currentStep = 0;
 };
 
 } // namespace pf

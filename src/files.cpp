@@ -153,7 +153,7 @@ std::string Pathfinder::levelKey(PlayLayer* pl) const {
 }
 
 static stdfs::path progressFile(std::string const& key) {
-    return toStd(Mod::get()->getSaveDir()) / "progress" / (key + ".txt");
+    return toStd(Mod::get()->getSaveDir()) / "progress2" / (key + ".txt");
 }
 
 bool Pathfinder::loadProgress(PlayLayer* pl) {

@@ -44,7 +44,7 @@ public:
     // GJBaseGameLayer::update runs: while (beginTick()) { original update(1/240); afterUpdate(); }
     bool beginTick(PlayLayer* pl, std::chrono::steady_clock::time_point frameStart);
     void afterUpdate(PlayLayer* pl);
-    void afterStep(PlayLayer* pl, bool isLastTick);   // GJBaseGameLayer::processCommands
+    void afterStep(PlayLayer* pl);                    // GJBaseGameLayer::processCommands
     void onPlayerDestroyed() { m_died = true; }       // PlayLayer::destroyPlayer
     void updateLabel(PlayLayer* pl);
 

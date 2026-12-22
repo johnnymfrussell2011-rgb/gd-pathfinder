@@ -35,7 +35,7 @@ class $modify(PFGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         auto& p = Pathfinder::get();
         if (p.active() && p.inDriver() && isThePlayLayer(this))
-            p.afterStep(PlayLayer::get(), isLastTick);
+            p.afterStep(PlayLayer::get());
         else if (p.playing() && isThePlayLayer(this))
             p.playbackStep(PlayLayer::get());
     }

@@ -210,6 +210,8 @@ Snapshot Pathfinder::makeSnapshot(PlayLayer* pl, int t) {
     s.p1.save(pl->m_player1);
     s.p2.save(pl->m_player2);
     s.seed = GameToolbox::getfast_srand();
+    s.extraDelta = pl->m_extraDelta;
+    s.currentStep = pl->m_currentStep;
     return s;
 }
 
@@ -242,8 +244,9 @@ void Pathfinder::applyInputsAt(PlayLayer* pl, int t) {
 }
 
 void Pathfinder::restoreTo(PlayLayer* pl, int t) {
-    // snapshots past t were made on the old path
-    m_snaps.erase(m_snaps.upper_bound(t), m_snaps.end());
+    // a snapshot at tick k already has the inputs of tick k in it, so new inputs at t
+    // need one from before t; later ones were made on the old path
+    m_snaps.erase(m_snaps.lower_bound(t), m_snaps.end());
 
     if (m_spineFrom >= 0) {
         auto sp = m_spine.find(m_spineFrom);
@@ -251,7 +254,7 @@ void Pathfinder::restoreTo(PlayLayer* pl, int t) {
         if (sp != m_spine.end()) return loadSnapshot(pl, sp->second);
     }
 
-    auto it = m_snaps.upper_bound(t);
+    auto it = m_snaps.end();
     if (exactAt(t) || it == m_snaps.begin()) {
         m_snaps.clear();
         fullReset(pl);
@@ -267,49 +270,21 @@ void Pathfinder::loadSnapshot(PlayLayer* pl, Snapshot const& s) {
     s.p2.load(pl->m_player2);
     GameToolbox::fast_srand(s.seed);
     pl->m_gameState.m_currentProgress = static_cast<unsigned int>(s.tick);
+    pl->m_extraDelta = s.extraDelta;
+    pl->m_currentStep = s.currentStep;
     pl->m_queuedButtons.clear();
     FMODAudioEngine::sharedEngine()->stopAllMusic(false);
 
-    // the snapshot was taken before the inputs of its tick were applied
-    size_t before = std::lower_bound(m_toggles.begin(), m_toggles.end(), s.tick) - m_toggles.begin();
+    size_t before = std::upper_bound(m_toggles.begin(), m_toggles.end(), s.tick) - m_toggles.begin();
     m_held = (before % 2) == 1;
     m_nextToggle = before;
     m_died = false;
     m_lastTick = s.tick;
-    applyInputsAt(pl, s.tick);
 }
 
-void Pathfinder::afterStep(PlayLayer* pl, bool isLastTick) {
-    if (!active() || m_pending != Pending::None) return;
-    int t = tick(pl);
-    if (m_died) {
-        m_pending = Pending::Died;
-        m_restoreTick = t; // reused as the death tick
-        return;
-    }
-    if (pl->m_levelEndAnimationStarted) {
-        m_pending = Pending::Won;
-        m_restoreTick = t;
-        return;
-    }
-    if (m_stopAtTick >= 0 && t >= m_stopAtTick) {
-        // snapshot before this tick's inputs, like every other snapshot
-        if (m_laRun == LaRun::Commit && !exactAt(t) && !m_snaps.contains(t)) takeSnapshot(pl, t);
-        m_pending = Pending::Reached;
-        m_restoreTick = t;
-        return;
-    }
-    // lookahead keeps snapshots only at committed points (plus clean verify runs)
-    bool periodic = m_strategy == Strategy::Exhaustive || m_phase == Phase::Verify;
-    if (periodic && isLastTick && !m_exact && t > 0 && t % m_snapEvery == 0 && !m_snaps.contains(t))
-        takeSnapshot(pl, t);
-    if (m_phase == Phase::Search && m_laRun == LaRun::Spine && isLastTick && t > m_anchor && t % kSpineEvery == 0)
-        if (auto s = makeSnapshot(pl, t); s.checkpoint) m_spine[t] = std::move(s);
-    // a long commit run leaves a few snapshots behind so rolling back stays cheap
-    if (!periodic && m_laRun == LaRun::Commit && isLastTick && t > 0 && t % 40 == 0 &&
-        t > m_stopAtTick - 1600 && !exactAt(t) && !m_snaps.contains(t))
-        takeSnapshot(pl, t);
-    applyInputsAt(pl, t);
+// runs in the middle of a tick, where a replay bot presses its buttons
+void Pathfinder::afterStep(PlayLayer* pl) {
+    if (active() && m_pending == Pending::None && !m_died) applyInputsAt(pl, tick(pl));
 }
 
 bool Pathfinder::beginTick(PlayLayer* pl, std::chrono::steady_clock::time_point frameStart) {
@@ -349,7 +324,27 @@ void Pathfinder::afterUpdate(PlayLayer* pl) {
         m_stuckLoops = 0;
     }
     m_lastTick = t;
-    if (t > kMaxTicks) stop(pl, "level too long");
+    if (t > kMaxTicks) return stop(pl, "level too long");
+
+    // Snapshots are only taken here, between two ticks, because that's also where they are
+    // loaded. Taking them mid-tick would lose the rest of that tick on every rewind.
+    bool search = m_phase == Phase::Search;
+    bool reached = m_stopAtTick >= 0 && t >= m_stopAtTick;
+    bool snap;
+    if (m_strategy == Strategy::Exhaustive || !search) {
+        snap = !m_exact && t % m_snapEvery == 0;
+    } else {
+        // a commit run ends on a snapshot, and leaves a few more so rolling back stays cheap
+        snap = m_laRun == LaRun::Commit && !exactAt(t + 1) &&
+            (reached || (t % 40 == 0 && t > m_stopAtTick - 1600));
+        if (m_laRun == LaRun::Spine && t > m_anchor && t % kSpineEvery == 0)
+            if (auto s = makeSnapshot(pl, t); s.checkpoint) m_spine[t] = std::move(s);
+    }
+    if (snap && !m_snaps.contains(t)) takeSnapshot(pl, t);
+    if (reached) {
+        m_pending = Pending::Reached;
+        m_restoreTick = t;
+    }
 }
 
 uint64_t Pathfinder::deathSignature(PlayLayer* pl, int d) const {
@@ -641,7 +636,7 @@ void Pathfinder::laBeginTry() {
     if (!m_spine.empty()) {
         auto [a, b] = std::mismatch(suffix.begin(), suffix.end(), m_spineSuffix.begin(), m_spineSuffix.end());
         int diff = std::min(a == suffix.end() ? kMaxTicks : *a, b == m_spineSuffix.end() ? kMaxTicks : *b);
-        auto it = m_spine.upper_bound(diff);
+        auto it = m_spine.lower_bound(diff);
         if (it != m_spine.begin()) m_spineFrom = std::prev(it)->first;
     }
 }
@@ -781,7 +776,7 @@ void Pathfinder::dropCarry() {
 }
 
 void Pathfinder::laMoveAnchor(PlayLayer* pl, int target) {
-    target = std::max(target, 0);
+    if (target < 2) target = 0;
     // toggles from target on aren't committed, but the next step starts by trying them
     auto from = std::lower_bound(m_toggles.begin(), m_toggles.end(), target);
     m_carry.assign(from, m_toggles.end());
@@ -791,16 +786,16 @@ void Pathfinder::laMoveAnchor(PlayLayer* pl, int target) {
     m_spine.clear();
     m_spineEnd = 0;
     m_spineFrom = -1;
-    if (target == 0 || (!exactAt(target) && m_snaps.contains(target))) {
-        m_snaps.erase(m_snaps.upper_bound(target), m_snaps.end());
+    if (target == 0 || (!exactAt(target) && m_snaps.contains(target - 1))) {
+        m_snaps.erase(m_snaps.lower_bound(target), m_snaps.end());
         m_anchor = target;
         m_try = 0;
         m_stepBest = m_anchor;
         return laBeginTry();
     }
-    // replay the committed toggles up to target, snapshot there
+    // replay the committed toggles up to target, snapshot right before it
     m_laRun = LaRun::Commit;
-    m_stopAtTick = target;
+    m_stopAtTick = target - 1;
     m_restoreTick = target;
     m_pending = Pending::Restore;
 }
@@ -816,7 +811,7 @@ void Pathfinder::laOnReached(PlayLayer* pl, int t) {
         }
         return laEndTry(pl, t);
     }
-    m_anchor = t;
+    m_anchor = t + 1;
     if (m_anchor > m_farthest) {
         m_farthest = m_anchor;
         m_farToggles = m_toggles;
