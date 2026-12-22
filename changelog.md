@@ -1,3 +1,7 @@
+# v0.6.0
+- Works in practice mode. With checkpoints it searches from the last one to the end, and Play path plays that part; without any it searches the whole level. Practice mode and your checkpoints stay as they are.
+- Auto-checkpoints are paused during a search or playback.
+
 # v0.5.0
 - Fixed the search getting stuck, most of all in ship parts and on long levels: snapshots were taken in the middle of a tick but loaded between ticks, so every rewind lost part of a tick and the search drifted away from the real level. They are now taken and loaded at the same point.
 - Snapshots also keep the leftover frame time and the player's last position.

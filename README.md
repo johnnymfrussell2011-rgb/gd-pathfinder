@@ -8,7 +8,7 @@ MIT licensed. Not for the Geode index: Geode doesn't accept AI-written mods ther
 
 ## Use
 
-1. Open a level (normal or practice; practice is turned off automatically).
+1. Open a level. In practice mode it searches from your last checkpoint (no macro is saved then, only **Play path**); without checkpoints it searches the whole level.
 2. Press **Alt+J**, or pause and press **Pathfind** in the bottom-left corner.
 3. Watch the top-left label: best %, tries, search depth. Press Alt+J again to stop.
 4. When it beats the level it replays the path from a clean start to check it, then writes `<level>_pathfinder.gdr` and `.gdr2` to the save folder (default `{gd_dir}/macros`). The `.gdr2` is also copied into Mega Hack's or Eclipse's replay folder if one is found.
