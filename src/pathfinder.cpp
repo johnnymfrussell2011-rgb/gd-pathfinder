@@ -1,15 +1,13 @@
 #include "pathfinder.hpp"
-#include "gdr.hpp"
 
 #include <algorithm>
-#include <filesystem>
-#include <fstream>
-#include <asp/fs/std.hpp>
+#include <cmath>
 
 using namespace geode::prelude;
 
 namespace pf {
 
+static constexpr int kSpineEvery = 24; // ticks between snapshots along the best try
 static constexpr int kMaxTicks = 240 * 60 * 30; // 30 minutes of level time
 
 Pathfinder& Pathfinder::get() {
@@ -27,16 +25,19 @@ void Pathfinder::readSettings() {
     m_step = static_cast<int>(mod->getSettingValue<int64_t>("search_step"));
     m_snapEvery = static_cast<int>(mod->getSettingValue<int64_t>("snapshot_interval"));
     m_maxSnaps = static_cast<int>(mod->getSettingValue<int64_t>("max_snapshots"));
-    m_budgetMs = static_cast<int>(mod->getSettingValue<int64_t>("frame_budget_ms"));
+    m_budgetMs = static_cast<int>(mod->getSettingValue<int64_t>("frame_budget_ms_v3"));
     m_maxRepairs = static_cast<int>(mod->getSettingValue<int64_t>("max_repairs"));
     m_seed = static_cast<int>(mod->getSettingValue<int64_t>("seed"));
-    m_exact = mod->getSettingValue<bool>("exact_mode");
+    auto accuracy = mod->getSettingValue<std::string>("accuracy");
+    m_exact = accuracy == "Exact";
+    m_auto = accuracy == "Auto";
+    m_resume = mod->getSettingValue<bool>("resume");
     m_dedupe = mod->getSettingValue<bool>("dedupe_deaths");
     m_strategy = mod->getSettingValue<std::string>("strategy") == "Exhaustive"
         ? Strategy::Exhaustive : Strategy::Lookahead;
-    m_laTicks = std::max(60, static_cast<int>(mod->getSettingValue<int64_t>("lookahead_ticks")));
-    m_laTries = std::max(1, static_cast<int>(mod->getSettingValue<int64_t>("lookahead_tries")));
-    m_laClicks = std::max(1, static_cast<int>(mod->getSettingValue<int64_t>("lookahead_clicks")));
+    m_laTicks = std::max(60, static_cast<int>(mod->getSettingValue<int64_t>("lookahead_ticks_v3")));
+    m_laTries = std::max(1, static_cast<int>(mod->getSettingValue<int64_t>("lookahead_tries_v3")));
+    m_laClicks = std::max(1, static_cast<int>(mod->getSettingValue<int64_t>("lookahead_clicks_v3")));
     m_window = std::max(m_window, 2);
     m_step = std::max(m_step, 1);
     m_snapEvery = std::max(m_snapEvery, 1);
@@ -92,8 +93,25 @@ void Pathfinder::start(PlayLayer* pl) {
     m_farthest = 0;
     m_backoff = 1;
     m_backoffCap = 1000;
+    m_elites.clear();
+    m_carry.clear();
+    m_spine.clear();
+    m_spineEnd = 0;
+    m_spineFrom = -1;
+    m_farToggles.clear();
+    m_wall = 0;
+    m_failedSteps = 0;
+    m_commitFails = 0;
+    m_exactUntil = -1;
+    m_lastAudit = 0;
+    m_flying = false;
+    m_lastSave = m_startTime;
+    saveStats(pl);
     fullReset(pl);
-    if (m_strategy == Strategy::Lookahead) laBeginTry();
+    if (m_strategy == Strategy::Lookahead) {
+        if (loadProgress(pl)) laMoveAnchor(pl, m_farthest);
+        else laBeginTry();
+    }
 
     auto label = CCLabelBMFont::create("Pathfinder", "bigFont.fnt");
     label->setScale(0.3f);
@@ -111,9 +129,11 @@ void Pathfinder::start(PlayLayer* pl) {
 
 void Pathfinder::stop(PlayLayer* pl, std::string const& reason) {
     if (!active()) return;
+    if (m_bestPercent < 100.f) saveProgress();
     m_phase = Phase::Idle;
     m_pending = Pending::None;
     m_snaps.clear();
+    m_spine.clear();
     m_stack.clear();
     m_deathSigs.clear();
     removeLabel();
@@ -124,6 +144,7 @@ void Pathfinder::stop(PlayLayer* pl, std::string const& reason) {
         pl->m_player2->releaseAllButtons();
         pl->resetLevelFromStart();
     }
+    restoreStats();
     if (!reason.empty()) log::info("stopped: {}", reason);
 }
 
@@ -138,15 +159,21 @@ void Pathfinder::fullReset(PlayLayer* pl) {
 }
 
 void Pathfinder::takeSnapshot(PlayLayer* pl, int t) {
+    Snapshot s = makeSnapshot(pl, t);
+    if (!s.checkpoint) return;
+    m_snaps[t] = std::move(s);
+    thinSnapshots();
+}
+
+Snapshot Pathfinder::makeSnapshot(PlayLayer* pl, int t) {
     Snapshot s;
     s.tick = t;
     s.checkpoint = pl->createCheckpoint();
-    if (!s.checkpoint) return;
+    if (!s.checkpoint) return s;
     s.p1.save(pl->m_player1);
     s.p2.save(pl->m_player2);
     s.seed = GameToolbox::getfast_srand();
-    m_snaps[t] = std::move(s);
-    thinSnapshots();
+    return s;
 }
 
 void Pathfinder::thinSnapshots() {
@@ -179,15 +206,23 @@ void Pathfinder::restoreTo(PlayLayer* pl, int t) {
     // snapshots past t were made on the old path
     m_snaps.erase(m_snaps.upper_bound(t), m_snaps.end());
 
+    if (m_spineFrom >= 0) {
+        auto sp = m_spine.find(m_spineFrom);
+        m_spineFrom = -1;
+        if (sp != m_spine.end()) return loadSnapshot(pl, sp->second);
+    }
+
     auto it = m_snaps.upper_bound(t);
-    if (m_exact || it == m_snaps.begin()) {
+    if (exactAt(t) || it == m_snaps.begin()) {
         m_snaps.clear();
         fullReset(pl);
         return;
     }
     --it;
-    Snapshot const& s = it->second;
+    loadSnapshot(pl, it->second);
+}
 
+void Pathfinder::loadSnapshot(PlayLayer* pl, Snapshot const& s) {
     pl->loadFromCheckpoint(s.checkpoint);
     s.p1.load(pl->m_player1);
     s.p2.load(pl->m_player2);
@@ -220,7 +255,7 @@ void Pathfinder::afterStep(PlayLayer* pl, bool isLastTick) {
     }
     if (m_stopAtTick >= 0 && t >= m_stopAtTick) {
         // snapshot before this tick's inputs, like every other snapshot
-        if (m_laRun == LaRun::Commit && !m_exact && !m_snaps.contains(t)) takeSnapshot(pl, t);
+        if (m_laRun == LaRun::Commit && !exactAt(t) && !m_snaps.contains(t)) takeSnapshot(pl, t);
         m_pending = Pending::Reached;
         m_restoreTick = t;
         return;
@@ -228,6 +263,12 @@ void Pathfinder::afterStep(PlayLayer* pl, bool isLastTick) {
     // lookahead keeps snapshots only at committed points (plus clean verify runs)
     bool periodic = m_strategy == Strategy::Exhaustive || m_phase == Phase::Verify;
     if (periodic && isLastTick && !m_exact && t > 0 && t % m_snapEvery == 0 && !m_snaps.contains(t))
+        takeSnapshot(pl, t);
+    if (m_phase == Phase::Search && m_laRun == LaRun::Spine && isLastTick && t > m_anchor && t % kSpineEvery == 0)
+        if (auto s = makeSnapshot(pl, t); s.checkpoint) m_spine[t] = std::move(s);
+    // a long commit run leaves a few snapshots behind so rolling back stays cheap
+    if (!periodic && m_laRun == LaRun::Commit && isLastTick && t > 0 && t % 40 == 0 &&
+        t > m_stopAtTick - 1600 && !exactAt(t) && !m_snaps.contains(t))
         takeSnapshot(pl, t);
     applyInputsAt(pl, t);
 }
@@ -339,21 +380,19 @@ void Pathfinder::onDeath(PlayLayer* pl, int d) {
     }
 
     if (m_strategy == Strategy::Lookahead) {
-        if (m_phase == Phase::Search) return laEndTry(pl, d);
-        if (++m_repairs > m_maxRepairs) {
-            stop(pl);
-            FLAlertLayer::create("Pathfinder",
-                fmt::format("The found path didn't survive a clean replay after {} repairs. "
-                    "Try <cy>Exact mode</c> in the mod settings.", m_maxRepairs), "OK")->show();
-            return;
+        m_flying = pl->m_player1->m_isShip || pl->m_player1->m_isBird ||
+            pl->m_player1->m_isDart || pl->m_player1->m_isSwing;
+        if (m_phase == Phase::Search) {
+            if (m_laRun == LaRun::Commit) return laCommitDied(pl, d);
+            return laEndTry(pl, d);
         }
         // drifted on the clean replay: keep what worked and plan again from a bit before
+        ++m_repairs;
         log::info("verify died at tick {}, repair {}", d, m_repairs);
         m_phase = Phase::Search;
-        m_farthest = 0;
-        m_backoff = 1;
-        m_backoffCap = 1000;
-        return laMoveAnchor(pl, std::max(0, d - m_laTicks / 4));
+        m_bestPercent = percentOf(pl);
+        if (m_repairs > m_maxRepairs) m_exact = true; // slow, but can't drift
+        return laCommitDied(pl, d);
     }
 
     if (m_phase == Phase::Verify) {
@@ -363,7 +402,7 @@ void Pathfinder::onDeath(PlayLayer* pl, int d) {
             stop(pl);
             FLAlertLayer::create("Pathfinder",
                 fmt::format("The found path didn't survive a clean replay after {} repairs. "
-                    "Try <cy>Exact mode</c> in the mod settings.", m_maxRepairs), "OK")->show();
+                    "Set <cy>Accuracy</c> to Exact in the mod settings.", m_maxRepairs), "OK")->show();
             return;
         }
         log::info("verify died at tick {}, repair {}", d, m_repairs);
@@ -471,56 +510,183 @@ bool Pathfinder::advance() {
 
 
 // ---------------------------------------------------------------------------
-// Random lookahead. From the committed point, try random sets of button flips
-// over the next m_laTicks ticks and keep the one that survives longest. Commit
-// the first third of it and go again. If no try gets anywhere, roll back a
-// growing distance; after enough failures, start over from the beginning.
+// Lookahead. From the committed point, try sets of button flips and keep the
+// ones that survive longest. Most tries change the end of a good earlier try,
+// close to where it died; the rest are fresh random rhythms. Commit the first
+// third of the best and go again, starting from what's left of it. If a step
+// gets no further than the last one, roll back a growing distance.
+
+// append a random rhythm from `from` to the end of the lookahead
+void Pathfinder::laTail(std::vector<int>& out, int from, bool held) {
+    int end = m_anchor + m_laTicks;
+    int t = from;
+    if (rnd(0, 99) < 60) {
+        // plain random flips, on average m_laClicks per lookahead
+        int gap = std::max(4, 2 * m_laTicks / std::max(1, m_laClicks));
+        while ((t += rnd(1, gap)) < end) out.push_back(t);
+        return;
+    }
+    while (t < end) {
+        // the style changes every so often within one try
+        int until = t + rnd(60, 400);
+        int roll = rnd(0, 99);
+        int style = m_flying ? (roll < 55 ? 0 : roll < 75 ? 1 : roll < 90 ? 2 : 3)
+                             : (roll < 12 ? 0 : roll < 55 ? 1 : roll < 80 ? 2 : 3);
+        while (t < until && t < end) {
+            switch (style) {
+                case 0: t += rnd(1, 16); break;                      // quick flutter
+                case 1: t += held ? rnd(1, 10) : rnd(6, 90); break;  // taps
+                case 2: t += rnd(8, 60); break;                      // medium holds
+                default: t += rnd(10, std::max(20, 5 * m_laTicks / std::max(1, m_laClicks))); break;
+            }
+            if (t >= end) return;
+            out.push_back(t);
+            held = !held;
+        }
+    }
+}
+
+void Pathfinder::laMutate(std::vector<int>& out) {
+    int n = static_cast<int>(m_elites.size());
+    Elite const& e = m_elites[std::min(rnd(0, n - 1), rnd(0, n - 1))];
+    bool heldAtAnchor = m_toggles.size() % 2 == 1; // m_toggles is only the committed part here
+
+    // how far before the death to change things: small distances are most likely
+    int span = std::max(2, e.death - m_anchor);
+    double r = static_cast<double>(m_rng()) / static_cast<double>(m_rng.max());
+    int w = std::clamp(static_cast<int>(std::exp(r * std::log(static_cast<double>(span) + 1.0))) + 1, 2, span);
+    int cut = std::max(m_anchor, e.death - w);
+
+    int op = rnd(0, 3);
+    if (op <= 1) {
+        for (int t : e.suffix) if (t < cut) out.push_back(t);
+        laTail(out, cut, heldAtAnchor != (out.size() % 2 == 1));
+        return;
+    }
+    for (int t : e.suffix) if (t < e.death) out.push_back(t);
+    if (op == 2) {
+        // nudge the flips near the death
+        for (int& t : out) if (t >= cut) t = std::max(m_anchor, t + rnd(-4, 4));
+    } else {
+        // add or remove one short press
+        size_t first = std::lower_bound(out.begin(), out.end(), cut) - out.begin();
+        if (first < out.size() && rnd(0, 1)) {
+            out.erase(out.begin() + first + rnd(0, static_cast<int>(out.size() - first) - 1));
+        } else {
+            int t = rnd(cut, e.death - 1);
+            out.push_back(t);
+            if (rnd(0, 1)) out.push_back(t + rnd(1, 20));
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    laTail(out, std::max(e.death, out.empty() ? 0 : out.back()), heldAtAnchor != (out.size() % 2 == 1));
+}
 
 void Pathfinder::laBeginTry() {
     size_t committed = std::lower_bound(m_toggles.begin(), m_toggles.end(), m_anchor) - m_toggles.begin();
     m_toggles.resize(committed);
-    if (m_try > 0) {
-        // the first try of a step changes nothing; the rest are random
-        std::uniform_int_distribution<int> dist(m_anchor + 1, m_anchor + m_laTicks);
-        std::vector<int> suffix;
-        suffix.reserve(m_laClicks);
-        for (int i = 0; i < m_laClicks; ++i) suffix.push_back(dist(m_rng));
-        std::sort(suffix.begin(), suffix.end());
-        suffix.erase(std::unique(suffix.begin(), suffix.end()), suffix.end());
-        m_toggles.insert(m_toggles.end(), suffix.begin(), suffix.end());
-    }
+    std::vector<int> suffix;
+    if (m_try == 0) suffix = m_carry; // what's left of the last best try
+    else if (m_try == 1) {}           // no flips at all
+    else if (!m_elites.empty() && rnd(0, 4) != 0) laMutate(suffix);
+    else laTail(suffix, m_anchor, committed % 2 == 1);
+    m_toggles.insert(m_toggles.end(), suffix.begin(), suffix.end());
+
     m_laRun = LaRun::Try;
     m_stopAtTick = m_anchor + m_laTicks;
+    m_restoreTick = m_anchor;
+    m_pending = Pending::Restore;
+
+    // where it matches the best try, start from a snapshot along that instead of the anchor
+    if (!m_spine.empty()) {
+        auto [a, b] = std::mismatch(suffix.begin(), suffix.end(), m_spineSuffix.begin(), m_spineSuffix.end());
+        int diff = std::min(a == suffix.end() ? kMaxTicks : *a, b == m_spineSuffix.end() ? kMaxTicks : *b);
+        auto it = m_spine.upper_bound(diff);
+        if (it != m_spine.begin()) m_spineFrom = std::prev(it)->first;
+    }
+}
+
+// run the best try once more, taking snapshots along the way
+void Pathfinder::laBeginSpine() {
+    size_t committed = std::lower_bound(m_toggles.begin(), m_toggles.end(), m_anchor) - m_toggles.begin();
+    m_toggles.resize(committed);
+    m_toggles.insert(m_toggles.end(), m_stepBestSuffix.begin(), m_stepBestSuffix.end());
+    m_spine.clear();
+    m_spineSuffix = m_stepBestSuffix;
+    m_spineEnd = m_stepBest;
+    m_laRun = LaRun::Spine;
+    m_stopAtTick = std::max(m_anchor + 1, m_stepBest - 1);
     m_restoreTick = m_anchor;
     m_pending = Pending::Restore;
 }
 
 void Pathfinder::laEndTry(PlayLayer* pl, int end) {
+    if (m_laRun == LaRun::Spine) return laBeginTry();
+    if (m_laRun == LaRun::Check) {
+        // the same inputs from a clean start should die at the same place
+        if (std::abs(end - m_stepBest) > 2) {
+            m_exactUntil = std::max({m_farthest, m_stepBest, end}) + 480;
+            m_snaps.clear();
+            log::info("snapshots are off here ({} vs {}), exact until tick {}", m_stepBest, end, m_exactUntil);
+        }
+        m_wall = std::min(m_wall, std::max(end, m_checkTarget));
+        laMoveAnchor(pl, m_checkTarget);
+        dropCarry();
+        return;
+    }
+
+    size_t committed = std::lower_bound(m_toggles.begin(), m_toggles.end(), m_anchor) - m_toggles.begin();
+    std::vector<int> suffix(m_toggles.begin() + committed, m_toggles.end());
     if (end > m_stepBest) {
         m_stepBest = end;
-        size_t committed = std::lower_bound(m_toggles.begin(), m_toggles.end(), m_anchor) - m_toggles.begin();
-        m_stepBestSuffix.assign(m_toggles.begin() + committed, m_toggles.end());
+        m_stepBestSuffix = suffix;
     }
+    // keep a small pool of good tries that died in different places
+    static constexpr size_t kElites = 12;
+    auto same = std::find_if(m_elites.begin(), m_elites.end(), [&](Elite const& e) { return e.death == end; });
+    if (same != m_elites.end()) {
+        if (rnd(0, 1)) same->suffix = std::move(suffix);
+    } else if (m_elites.size() < kElites || end > m_elites.back().death) {
+        auto at = std::find_if(m_elites.begin(), m_elites.end(), [&](Elite const& e) { return e.death < end; });
+        m_elites.insert(at, Elite{end, std::move(suffix)});
+        if (m_elites.size() > kElites) m_elites.pop_back();
+    }
+
     ++m_try;
     bool goodEnough = m_stepBest - m_anchor >= m_laTicks / 2 && m_backoff < 1000;
     if (goodEnough || m_try >= m_laTries) laFinishStep(pl);
+    else if (!exactAt(m_anchor) && m_try > 2 && m_stepBest - m_anchor > 3 * kSpineEvery && m_stepBest > m_spineEnd)
+        laBeginSpine();
     else laBeginTry();
 }
 
 void Pathfinder::laFinishStep(PlayLayer* pl) {
-    static constexpr int kMinProgress = 12; // ticks; less than this counts as stuck
+    size_t committed = std::lower_bound(m_toggles.begin(), m_toggles.end(), m_anchor) - m_toggles.begin();
+    m_toggles.resize(committed);
+    m_toggles.insert(m_toggles.end(), m_stepBestSuffix.begin(), m_stepBestSuffix.end());
 
+    static constexpr int kMinProgress = 12; // ticks; less than this counts as stuck
     if (m_stepBest - m_anchor >= kMinProgress) {
+        if (m_stepBest > m_wall) {
+            m_wall = m_stepBest;
+            m_failedSteps = 0;
+        }
         int commit = m_anchor + std::max(1, (m_stepBest - m_anchor) / 3);
-        size_t committed = std::lower_bound(m_toggles.begin(), m_toggles.end(), m_anchor) - m_toggles.begin();
-        m_toggles.resize(committed);
-        m_toggles.insert(m_toggles.end(), m_stepBestSuffix.begin(), m_stepBestSuffix.end());
+        // every so often replay the whole path from the start, so rewind errors can't pile up
+        if (!m_exact && commit - m_lastAudit > 1200) {
+            m_lastAudit = commit;
+            m_snaps.clear();
+        }
         return laMoveAnchor(pl, commit);
     }
+    laRollback(pl);
+}
 
-    // stuck: roll back further each time, but not past m_farthest - m_backoffCap
+void Pathfinder::laRollback(PlayLayer* pl) {
+    ++m_failedSteps;
     int target = std::max({m_anchor - m_backoff, m_farthest - m_backoffCap, 0});
-    m_backoff += m_backoff > 100 ? 55 : 5;
+    m_backoff += m_backoff > 100 ? 55 : 8;
     if (m_backoff > m_backoffCap + 1000) {
         m_backoffCap += 1000;
         m_backoff = 1;
@@ -528,19 +694,65 @@ void Pathfinder::laFinishStep(PlayLayer* pl) {
             // nothing works from anywhere nearby: start over
             m_backoffCap = 1000;
             m_farthest = 0;
+            m_wall = 0;
+            m_lastAudit = 0;
+            m_exactUntil = -1;
+            m_toggles.clear();
             target = 0;
             ++m_rounds;
             log::info("round {}: restarting from the beginning", m_rounds);
         }
     }
+    if (m_auto && !exactAt(m_anchor) && m_stepBest > m_anchor && m_stepBest < m_anchor + m_laTicks &&
+        m_failedSteps % 4 == 2) {
+        // stuck: make sure the snapshots aren't the reason
+        m_checkTarget = target;
+        m_laRun = LaRun::Check;
+        m_stopAtTick = m_stepBest + 60;
+        m_snaps.clear();
+        m_restoreTick = 0;
+        m_pending = Pending::Restore;
+        return;
+    }
     laMoveAnchor(pl, target);
+    dropCarry(); // what came after led to a dead end
+}
+
+// a path that should have survived didn't: the snapshots had drifted
+void Pathfinder::laCommitDied(PlayLayer* pl, int d) {
+    ++m_commitFails;
+    m_snaps.clear();
+    if (m_auto) m_exactUntil = std::max(m_exactUntil, d + 240);
+    int target = std::max(0, d - 60 * m_commitFails);
+    log::info("committed path died at tick {}, going back to {}", d, target);
+    m_farthest = std::min(m_farthest, target);
+    m_lastAudit = std::min(m_lastAudit, target);
+    m_wall = target;
+    m_failedSteps = 0;
+    m_backoff = 1;
+    m_backoffCap = 1000;
+    laMoveAnchor(pl, target);
+}
+
+// forget the rest of the last best try (the next step may already have been set up with it)
+void Pathfinder::dropCarry() {
+    m_carry.clear();
+    if (m_laRun == LaRun::Try)
+        m_toggles.erase(std::lower_bound(m_toggles.begin(), m_toggles.end(), m_anchor), m_toggles.end());
 }
 
 void Pathfinder::laMoveAnchor(PlayLayer* pl, int target) {
     target = std::max(target, 0);
-    // toggles from target on aren't committed
-    m_toggles.erase(std::lower_bound(m_toggles.begin(), m_toggles.end(), target), m_toggles.end());
-    if (target == 0 || (!m_exact && m_snaps.contains(target))) {
+    // toggles from target on aren't committed, but the next step starts by trying them
+    auto from = std::lower_bound(m_toggles.begin(), m_toggles.end(), target);
+    m_carry.assign(from, m_toggles.end());
+    m_toggles.erase(from, m_toggles.end());
+    m_elites.clear();
+    m_stepBestSuffix.clear();
+    m_spine.clear();
+    m_spineEnd = 0;
+    m_spineFrom = -1;
+    if (target == 0 || (!exactAt(target) && m_snaps.contains(target))) {
         m_snaps.erase(m_snaps.upper_bound(target), m_snaps.end());
         m_anchor = target;
         m_try = 0;
@@ -555,7 +767,8 @@ void Pathfinder::laMoveAnchor(PlayLayer* pl, int target) {
 }
 
 void Pathfinder::laOnReached(PlayLayer* pl, int t) {
-    if (m_laRun == LaRun::Try) {
+    if (m_laRun == LaRun::Spine) return laBeginTry();
+    if (m_laRun != LaRun::Commit) {
         // survived the whole lookahead
         ++m_attempts;
         if (t > m_bestTick) {
@@ -567,8 +780,15 @@ void Pathfinder::laOnReached(PlayLayer* pl, int t) {
     m_anchor = t;
     if (m_anchor > m_farthest) {
         m_farthest = m_anchor;
+        m_farToggles = m_toggles;
+        m_commitFails = 0;
         m_backoff = 1;
         m_backoffCap = 1000;
+        auto now = std::chrono::steady_clock::now();
+        if (now - m_lastSave > std::chrono::seconds(30)) {
+            m_lastSave = now;
+            saveProgress();
+        }
     }
     m_try = 0;
     m_stepBest = m_anchor;
@@ -591,72 +811,8 @@ void Pathfinder::onWin(PlayLayer* pl, int t) {
         return;
     }
 
+    clearProgress();
     exportReplay(pl, t);
-}
-
-void Pathfinder::exportReplay(PlayLayer* pl, int endTick) {
-    gdr::Replay r;
-    r.author = GameManager::get()->m_playerName;
-    r.description = "Generated by Pathfinder";
-    r.duration = static_cast<float>(endTick) / 240.f;
-    r.seed = m_seed;
-    r.botVersion = Mod::get()->getVersion().toVString();
-    if (pl->m_level) {
-        r.levelID = static_cast<uint32_t>(pl->m_level->m_levelID.value());
-        r.levelName = pl->m_level->m_levelName;
-    }
-
-    bool down = false;
-    for (int t : m_toggles) {
-        if (t >= endTick) break;
-        down = !down;
-        r.inputs.push_back({t, 1, false, down});
-    }
-    if (down) r.inputs.push_back({endTick, 1, false, false});
-
-    bool asJson = Mod::get()->getSettingValue<bool>("export_json");
-    auto folder = Mod::get()->getSettingValue<asp::fs::Path>("export_folder").toStdPath().unwrapOrDefault();
-    std::error_code ec;
-    std::filesystem::create_directories(folder, ec);
-
-    std::string name = r.levelName.empty() ? "level" : r.levelName;
-    for (char& c : name) {
-        if (std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos || static_cast<unsigned char>(c) < 32) c = '_';
-    }
-    std::string ext = asJson ? ".gdr.json" : ".gdr";
-    auto path = folder / (name + "_pathfinder" + ext);
-    for (int n = 2; std::filesystem::exists(path, ec); ++n)
-        path = folder / fmt::format("{}_pathfinder_{}{}", name, n, ext);
-
-    bool ok = false;
-    {
-        std::ofstream out(path, std::ios::binary);
-        if (out) {
-            if (asJson) {
-                auto s = r.toJson();
-                out.write(s.data(), static_cast<std::streamsize>(s.size()));
-            } else {
-                auto bytes = r.toMsgpack();
-                out.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-            }
-            ok = static_cast<bool>(out);
-        }
-    }
-
-    auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_startTime).count();
-    auto attempts = m_attempts;
-    auto inputs = r.inputs.size();
-    auto repairs = m_repairs;
-    stop(pl);
-
-    if (!ok) {
-        FLAlertLayer::create("Pathfinder", fmt::format("Found a path but couldn't write <cy>{}</c>.", path.string()), "OK")->show();
-        return;
-    }
-    log::info("saved {} ({} inputs, {} attempts, {}s)", path.string(), inputs, attempts, secs);
-    FLAlertLayer::create("Pathfinder",
-        fmt::format("Path found in {}s ({} attempts, {} repairs).\n{} inputs saved to\n<cg>{}</c>",
-            secs, attempts, repairs, inputs, path.filename().string()), "OK")->show();
 }
 
 void Pathfinder::updateLabel(PlayLayer* pl) {
@@ -665,9 +821,9 @@ void Pathfinder::updateLabel(PlayLayer* pl) {
     auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_startTime).count();
     if (m_strategy == Strategy::Lookahead && m_phase == Phase::Search) {
         m_label->setString(fmt::format(
-            "Pathfinder: lookahead ({}s, round {})\nbest {:.2f}%  now {:.2f}%\ntries {} ({}/s)  step try {}/{}  rollback {}",
+            "Pathfinder: lookahead ({}s, round {})\nbest {:.2f}%  now {:.2f}%\ntries {} ({}/s)  step try {}/{}  rollback {}{}",
             secs, m_rounds, m_bestPercent, percentOf(pl), m_attempts, m_attempts / std::max<int64_t>(1, secs),
-            m_try, m_laTries, m_backoff).c_str());
+            m_try, m_laTries, m_backoff, exactAt(m_anchor) ? "  exact" : "").c_str());
         return;
     }
     m_label->setString(fmt::format(

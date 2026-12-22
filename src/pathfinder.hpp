@@ -77,7 +77,7 @@ private:
     enum class RunKind { Root, Scan, Expand };
 
     // --- random lookahead ---
-    enum class LaRun { Try, Commit };
+    enum class LaRun { Try, Commit, Check, Spine };
     Strategy m_strategy = Strategy::Lookahead;
     int m_laTicks = 1000;    // how far ahead each try plans
     int m_laTries = 300;     // tries per step
@@ -89,6 +89,31 @@ private:
     int m_try = 0;
     int m_stepBest = 0;      // furthest tick reached by a try this step
     std::vector<int> m_stepBestSuffix;
+    struct Elite { int death; std::vector<int> suffix; };
+    std::vector<Elite> m_elites;  // best tries of this step, furthest first; new tries mutate them
+    std::vector<int> m_carry;     // flips from the last best try, tried first in the next step
+    std::map<int, Snapshot> m_spine;  // snapshots along the best try of this step
+    std::vector<int> m_spineSuffix;
+    int m_spineEnd = 0;
+    int m_spineFrom = -1;         // spine snapshot the next run starts from (-1 = none)
+    int m_wall = 0;               // furthest any try got; a step only counts if it beats this
+    int m_failedSteps = 0;        // steps in a row that didn't
+    int m_commitFails = 0;
+    int m_checkTarget = 0;        // where to go after a snapshot check
+    int m_exactUntil = -1;        // before this tick, replay from the start instead of using snapshots
+    int m_lastAudit = 0;          // farthest point when the path was last replayed cleanly
+    bool m_auto = true;
+    bool m_flying = false;        // gamemode at the last death
+
+    // resuming
+    bool m_resume = true;
+    std::vector<int> m_farToggles;
+    std::string m_progressKey;
+    std::chrono::steady_clock::time_point m_lastSave;
+
+    // stats put back when the search ends
+    geode::Ref<GJGameLevel> m_statLevel;
+    int m_statAttempts = 0, m_statJumps = 0, m_statClicks = 0;
     int m_farthest = 0;      // furthest committed point so far
     int m_backoff = 1;       // how far to roll back after a failed step
     int m_backoffCap = 1000; // never roll back further than m_farthest - this
@@ -150,6 +175,21 @@ private:
     void onWin(PlayLayer* pl, int t);
     bool advance(); // pick the next run; false = search exhausted
     void pushFrame(int d);
+    bool exactAt(int t) const { return m_exact || t < m_exactUntil; }
+    int rnd(int lo, int hi) { return hi <= lo ? lo : lo + static_cast<int>(m_rng() % static_cast<uint32_t>(hi - lo + 1)); }
+    void laTail(std::vector<int>& out, int from, bool held);
+    void laMutate(std::vector<int>& out);
+    void dropCarry();
+    void laBeginSpine();
+    Snapshot makeSnapshot(PlayLayer* pl, int t);
+    void loadSnapshot(PlayLayer* pl, Snapshot const& s);
+    void laRollback(PlayLayer* pl);
+    void laCommitDied(PlayLayer* pl, int d);
+    void saveStats(PlayLayer* pl);
+    void restoreStats();
+    bool loadProgress(PlayLayer* pl);
+    void saveProgress();
+    void clearProgress();
     void laBeginTry();
     void laEndTry(PlayLayer* pl, int end);
     void laFinishStep(PlayLayer* pl);

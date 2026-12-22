@@ -2,6 +2,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/GameStatsManager.hpp>
 #include "pathfinder.hpp"
 
 using namespace geode::prelude;
@@ -63,6 +64,14 @@ class $modify(PFPlayLayer, PlayLayer) {
         if (p.active()) p.stop(nullptr);
         p.clearCompleteBlock();
         PlayLayer::onQuit();
+    }
+};
+
+class $modify(PFStats, GameStatsManager) {
+    void incrementStat(char const* key, int amount) {
+        // 1 = jumps, 2 = attempts: don't count the search's
+        if (Pathfinder::get().active() && key && (std::string_view(key) == "1" || std::string_view(key) == "2")) return;
+        GameStatsManager::incrementStat(key, amount);
     }
 };
 
