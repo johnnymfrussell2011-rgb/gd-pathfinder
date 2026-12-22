@@ -117,6 +117,14 @@ private:
     bool m_playing = false;
     bool m_injecting = false;     // the button press comes from the path, not the player
 
+    // practice mode
+    bool m_fromCheckpoint = false;
+    int m_base = 0;               // tick the search starts at (0, or the last checkpoint's)
+    geode::Ref<GJGameLevel> m_cpLevel; // the last path found from a checkpoint
+    int m_cpTick = 0;
+    int m_cpSeed = 1;
+    std::vector<int> m_cpToggles;
+
     // resuming
     bool m_resume = true;
     std::vector<int> m_farToggles;
@@ -180,6 +188,8 @@ private:
     int tick(PlayLayer* pl) const;
     void readSettings();
     void fullReset(PlayLayer* pl);
+    void resetRun(PlayLayer* pl);
+    bool hasCheckpoint(PlayLayer* pl) const;
     void takeSnapshot(PlayLayer* pl, int t);
     void thinSnapshots();
     void restoreTo(PlayLayer* pl, int t);

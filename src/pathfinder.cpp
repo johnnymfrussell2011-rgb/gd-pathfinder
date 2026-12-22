@@ -67,8 +67,6 @@ void Pathfinder::start(PlayLayer* pl) {
     if (pl->m_levelSettings && pl->m_levelSettings->m_twoPlayerMode) {
         Notification::create("2-player level: only player 1's button is searched", NotificationIcon::Warning)->show();
     }
-    if (pl->m_isPracticeMode) pl->togglePracticeMode(false);
-
     readSettings();
     m_toggles.clear();
     m_stack.clear();
@@ -113,8 +111,11 @@ void Pathfinder::start(PlayLayer* pl) {
     m_lastAudit = 0;
     m_flying = false;
     m_lastSave = m_startTime;
+    m_fromCheckpoint = hasCheckpoint(pl);
     saveStats(pl);
     fullReset(pl);
+    m_base = m_fromCheckpoint ? tick(pl) : 0;
+    m_anchor = m_stepBest = m_farthest = m_bestTick = m_base;
     if (m_strategy == Strategy::Lookahead) {
         if (loadProgress(pl)) laMoveAnchor(pl, m_farthest);
         else laBeginTry();
@@ -149,7 +150,7 @@ void Pathfinder::stop(PlayLayer* pl, std::string const& reason) {
     if (pl) {
         pl->m_player1->releaseAllButtons();
         pl->m_player2->releaseAllButtons();
-        pl->resetLevelFromStart();
+        resetRun(pl);
     }
     restoreStats();
     if (!reason.empty()) log::info("stopped: {}", reason);
@@ -158,10 +159,24 @@ void Pathfinder::stop(PlayLayer* pl, std::string const& reason) {
 void Pathfinder::startPlayback(PlayLayer* pl) {
     if (!pl || active() || pl->m_isPlatformer) return;
     readSettings();
-    if (!loadPath(pl)) return;
-    if (pl->m_isPracticeMode) pl->togglePracticeMode(false);
+    if (hasCheckpoint(pl)) {
+        resetRun(pl);
+        if (m_cpLevel == pl->m_level && m_cpTick == tick(pl)) {
+            m_toggles = m_cpToggles;
+            m_seed = m_cpSeed;
+        } else {
+            // only a path for the whole level: that has to start at 0%
+            if (!loadPath(pl)) {
+                Notification::create("That path starts at a different checkpoint", NotificationIcon::Warning)->show();
+                return;
+            }
+            pl->togglePracticeMode(false);
+        }
+    } else if (!loadPath(pl)) {
+        return;
+    }
     m_playing = true;
-    pl->resetLevelFromStart(); // playbackReset runs from the resetLevel hook
+    resetRun(pl); // playbackReset runs from the resetLevel hook
 }
 
 void Pathfinder::stopPlayback(PlayLayer* pl) {
@@ -169,7 +184,7 @@ void Pathfinder::stopPlayback(PlayLayer* pl) {
     m_playing = false;
     if (pl) {
         pl->m_player1->releaseAllButtons();
-        pl->resetLevelFromStart();
+        resetRun(pl);
     }
 }
 
@@ -185,8 +200,20 @@ void Pathfinder::playbackStep(PlayLayer* pl) {
     if (m_playing) applyInputsAt(pl, tick(pl));
 }
 
+// checkpoints in practice mode; everything then starts from the last one instead of 0%
+bool Pathfinder::hasCheckpoint(PlayLayer* pl) const {
+    return pl->m_isPracticeMode && pl->m_checkpointArray && pl->m_checkpointArray->count() > 0;
+}
+
+void Pathfinder::resetRun(PlayLayer* pl) {
+    // resetLevelFromStart would throw the checkpoints away
+    if (pl->m_isPracticeMode) pl->resetLevel();
+    else pl->resetLevelFromStart();
+}
+
 void Pathfinder::fullReset(PlayLayer* pl) {
-    pl->resetLevelFromStart();
+    resetRun(pl);
+    pl->m_player1->releaseAllButtons(); // the checkpoint may have been placed mid-hold
     GameToolbox::fast_srand(static_cast<uint64_t>(m_seed));
     m_held = false;
     m_nextToggle = 0;
@@ -377,7 +404,7 @@ void Pathfinder::pushFrame(int d) {
     if (m_stack.empty()) m_bottomDepth = m_toggles.size();
     Frame f;
     f.depth = m_toggles.size();
-    f.base = m_toggles.empty() ? 0 : m_toggles.back();
+    f.base = m_toggles.empty() ? m_base : m_toggles.back();
     f.death = d;
     f.nextT = d - 1;
     f.low = std::max({f.base + 1, d - m_window, 1});
@@ -719,7 +746,7 @@ void Pathfinder::laFinishStep(PlayLayer* pl) {
 
 void Pathfinder::laRollback(PlayLayer* pl) {
     ++m_failedSteps;
-    int target = std::max({m_anchor - m_backoff, m_farthest - m_backoffCap, 0});
+    int target = std::max({m_anchor - m_backoff, m_farthest - m_backoffCap, m_base});
     m_backoff += m_backoff > 100 ? 55 : 8;
     if (m_backoff > m_backoffCap + 1000) {
         m_backoffCap += 1000;
@@ -727,12 +754,12 @@ void Pathfinder::laRollback(PlayLayer* pl) {
         if (m_backoffCap > 10000) {
             // nothing works from anywhere nearby: start over
             m_backoffCap = 1000;
-            m_farthest = 0;
+            m_farthest = m_base;
             m_wall = 0;
             m_lastAudit = 0;
             m_exactUntil = -1;
             m_toggles.clear();
-            target = 0;
+            target = m_base;
             ++m_rounds;
             log::info("round {}: restarting from the beginning", m_rounds);
         }
@@ -757,7 +784,7 @@ void Pathfinder::laCommitDied(PlayLayer* pl, int d) {
     ++m_commitFails;
     m_snaps.clear();
     if (m_auto) m_exactUntil = std::max(m_exactUntil, d + 240);
-    int target = std::max(0, d - 60 * m_commitFails);
+    int target = std::max(m_base, d - 60 * m_commitFails);
     log::info("committed path died at tick {}, going back to {}", d, target);
     m_farthest = std::min(m_farthest, target);
     m_lastAudit = std::min(m_lastAudit, target);
@@ -776,7 +803,7 @@ void Pathfinder::dropCarry() {
 }
 
 void Pathfinder::laMoveAnchor(PlayLayer* pl, int target) {
-    if (target < 2) target = 0;
+    if (target < m_base + 2) target = m_base;
     // toggles from target on aren't committed, but the next step starts by trying them
     auto from = std::lower_bound(m_toggles.begin(), m_toggles.end(), target);
     m_carry.assign(from, m_toggles.end());
@@ -786,7 +813,7 @@ void Pathfinder::laMoveAnchor(PlayLayer* pl, int target) {
     m_spine.clear();
     m_spineEnd = 0;
     m_spineFrom = -1;
-    if (target == 0 || (!exactAt(target) && m_snaps.contains(target - 1))) {
+    if (target == m_base || (!exactAt(target) && m_snaps.contains(target - 1))) {
         m_snaps.erase(m_snaps.lower_bound(target), m_snaps.end());
         m_anchor = target;
         m_try = 0;

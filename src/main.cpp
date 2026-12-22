@@ -2,6 +2,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
 #include <Geode/modify/GameStatsManager.hpp>
 #include "pathfinder.hpp"
 
@@ -91,6 +92,15 @@ class $modify(PFPlayLayer, PlayLayer) {
         p.stopPlayback(nullptr);
         p.clearCompleteBlock();
         PlayLayer::onQuit();
+    }
+};
+
+class $modify(PFPlayer, PlayerObject) {
+    // auto-checkpoints would move the start of the search
+    void tryPlaceCheckpoint() {
+        auto& p = Pathfinder::get();
+        if (p.active() || p.playing()) return;
+        PlayerObject::tryPlaceCheckpoint();
     }
 };
 
