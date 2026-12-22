@@ -23,17 +23,27 @@ static stdfs::path toStd(asp::fs::Path const& p) {
     return p.toStdPath().unwrapOrDefault();
 }
 
-// replay folders of other bots that are installed right now
+// replay folders of other bots that are installed right now: any folder up to two
+// levels deep in the bot's own folders whose name mentions replays or macros
 static std::vector<std::pair<std::string, stdfs::path>> botFolders() {
     std::vector<std::pair<std::string, stdfs::path>> out;
     for (auto id : {"absolllute.megahack", "eclipse.eclipse-menu"}) {
         auto mod = Loader::get()->getLoadedMod(id);
         if (!mod) continue;
         for (auto const& base : {toStd(mod->getSaveDir()), toStd(mod->getConfigDir(false))}) {
-            for (auto name : {"replays", "macros"}) {
-                std::error_code ec;
-                auto dir = base / name;
-                if (stdfs::is_directory(dir, ec)) out.emplace_back(std::string(mod->getName().c_str()), dir);
+            std::error_code ec;
+            stdfs::recursive_directory_iterator it(base, stdfs::directory_options::skip_permission_denied, ec), end;
+            while (!ec && it != end) {
+                std::error_code dirEc;
+                if (it->is_directory(dirEc)) {
+                    auto u8 = it->path().filename().u8string();
+                    std::string name(u8.begin(), u8.end());
+                    for (char& c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+                    if (name.find("replay") != std::string::npos || name.find("macro") != std::string::npos)
+                        out.emplace_back(std::string(mod->getName().c_str()), it->path());
+                    if (it.depth() >= 1) it.disable_recursion_pending();
+                }
+                it.increment(ec);
             }
         }
     }
@@ -59,6 +69,8 @@ void Pathfinder::exportReplay(PlayLayer* pl, int endTick) {
         r.inputs.push_back({t, 1, false, down});
     }
     if (down) r.inputs.push_back({endTick, 1, false, false});
+
+    savePath(endTick);
 
     bool asJson = Mod::get()->getSettingValue<bool>("export_json");
     auto folder = toStd(Mod::get()->getSettingValue<asp::fs::Path>("export_folder"));
@@ -104,7 +116,7 @@ void Pathfinder::exportReplay(PlayLayer* pl, int endTick) {
     }
     log::info("saved {} ({} inputs, {} tries, {}s)", stem, inputs, attempts, secs);
     FLAlertLayer::create("Pathfinder",
-        fmt::format("Path found in {}s ({} tries).\nSaved as <cg>{}</c> (.gdr and .gdr2)\n{}",
+        fmt::format("Path found in {}s ({} tries).\nSaved as <cg>{}</c> (.gdr and .gdr2)\n{}\nPause and press <cg>Play path</c> to watch it.",
             secs, attempts, stem,
             copied.empty() ? std::string("in your save location.") : "and copied to: <cy>" + copied + "</c>"), "OK")->show();
 }
@@ -112,6 +124,9 @@ void Pathfinder::exportReplay(PlayLayer* pl, int endTick) {
 // ---- stats: tries shouldn't count as your attempts and jumps
 
 void Pathfinder::saveStats(PlayLayer* pl) {
+    m_progressKey.clear();
+    // no key with a start position: the path wouldn't fit the whole level
+    m_pathKey = pl->m_level && !pl->m_isTestMode ? levelKey(pl) : "";
     m_statLevel = pl->m_level;
     if (!m_statLevel) return;
     m_statAttempts = m_statLevel->m_attempts.value();
@@ -129,18 +144,21 @@ void Pathfinder::restoreStats() {
 
 // ---- progress: a long search can be stopped and picked up later
 
+// changes when the level is edited, so nothing old is ever used on a new version
+std::string Pathfinder::levelKey(PlayLayer* pl) const {
+    std::string data = pl->m_level->m_levelString;
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : data) { h ^= c; h *= 1099511628211ull; }
+    return fmt::format("{}_{:016x}", pl->m_level->m_levelID.value(), h);
+}
+
 static stdfs::path progressFile(std::string const& key) {
     return toStd(Mod::get()->getSaveDir()) / "progress" / (key + ".txt");
 }
 
 bool Pathfinder::loadProgress(PlayLayer* pl) {
-    m_progressKey.clear();
-    if (!m_resume || !pl->m_level || pl->m_isTestMode) return false;
-    // the key changes when the level is edited, so old progress is never used on a new version
-    std::string data = pl->m_level->m_levelString;
-    uint64_t h = 1469598103934665603ull;
-    for (unsigned char c : data) { h ^= c; h *= 1099511628211ull; }
-    m_progressKey = fmt::format("{}_{:016x}", pl->m_level->m_levelID.value(), h);
+    if (!m_resume || m_pathKey.empty()) return false;
+    m_progressKey = m_pathKey;
 
     std::ifstream in(progressFile(m_progressKey));
     int tick = 0, seed = 0;
@@ -173,6 +191,43 @@ void Pathfinder::clearProgress() {
     std::error_code ec;
     stdfs::remove(progressFile(m_progressKey), ec);
     m_progressKey.clear();
+}
+
+// ---- the last path found on a level, for playback
+
+static stdfs::path pathFile(std::string const& key) {
+    return toStd(Mod::get()->getSaveDir()) / "paths" / (key + ".txt");
+}
+
+void Pathfinder::savePath(int endTick) {
+    if (m_pathKey.empty()) return;
+    auto file = pathFile(m_pathKey);
+    std::error_code ec;
+    stdfs::create_directories(file.parent_path(), ec);
+    std::string s = fmt::format("{} {}\n", endTick, m_seed);
+    for (int t : m_toggles) if (t < endTick) s += fmt::format("{} ", t);
+    writeFile(file, s.data(), s.size());
+}
+
+bool Pathfinder::hasPath(PlayLayer* pl) {
+    if (!pl || !pl->m_level || pl->m_isTestMode) return false;
+    std::error_code ec;
+    return stdfs::exists(pathFile(levelKey(pl)), ec);
+}
+
+bool Pathfinder::loadPath(PlayLayer* pl) {
+    if (!hasPath(pl)) return false;
+    std::ifstream in(pathFile(levelKey(pl)));
+    int end = 0, seed = 0;
+    if (!(in >> end >> seed)) return false;
+    std::vector<int> toggles;
+    for (int t; in >> t;) {
+        if (!toggles.empty() && t <= toggles.back()) return false;
+        toggles.push_back(t);
+    }
+    m_toggles = std::move(toggles);
+    m_seed = seed;
+    return true;
 }
 
 } // namespace pf

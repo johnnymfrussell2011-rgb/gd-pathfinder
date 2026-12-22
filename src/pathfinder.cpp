@@ -46,12 +46,19 @@ void Pathfinder::readSettings() {
 }
 
 void Pathfinder::toggle(PlayLayer* pl) {
-    if (active()) stop(pl, "Stopped.");
-    else start(pl);
+    if (active()) {
+        bool saved = !m_progressKey.empty() && m_strategy == Strategy::Lookahead && m_farthest >= 240;
+        auto text = fmt::format("Stopped at {:.1f}%{}", m_bestPercent, saved ? ", progress saved" : "");
+        stop(pl, "Stopped.");
+        Notification::create(text.c_str(), NotificationIcon::Info)->show();
+    } else {
+        start(pl);
+    }
 }
 
 void Pathfinder::start(PlayLayer* pl) {
     if (!pl || active()) return;
+    if (m_playing) stopPlayback(pl);
 
     if (pl->m_isPlatformer) {
         FLAlertLayer::create("Pathfinder", "Platformer levels aren't supported yet (classic mode only).", "OK")->show();
@@ -148,6 +155,36 @@ void Pathfinder::stop(PlayLayer* pl, std::string const& reason) {
     if (!reason.empty()) log::info("stopped: {}", reason);
 }
 
+void Pathfinder::startPlayback(PlayLayer* pl) {
+    if (!pl || active() || pl->m_isPlatformer) return;
+    readSettings();
+    if (!loadPath(pl)) return;
+    if (pl->m_isPracticeMode) pl->togglePracticeMode(false);
+    m_playing = true;
+    pl->resetLevelFromStart(); // playbackReset runs from the resetLevel hook
+}
+
+void Pathfinder::stopPlayback(PlayLayer* pl) {
+    if (!m_playing) return;
+    m_playing = false;
+    if (pl) {
+        pl->m_player1->releaseAllButtons();
+        pl->resetLevelFromStart();
+    }
+}
+
+void Pathfinder::playbackReset(PlayLayer* pl) {
+    if (!m_playing) return;
+    pl->m_player1->releaseAllButtons();
+    GameToolbox::fast_srand(static_cast<uint64_t>(m_seed));
+    m_held = false;
+    m_nextToggle = 0;
+}
+
+void Pathfinder::playbackStep(PlayLayer* pl) {
+    if (m_playing) applyInputsAt(pl, tick(pl));
+}
+
 void Pathfinder::fullReset(PlayLayer* pl) {
     pl->resetLevelFromStart();
     GameToolbox::fast_srand(static_cast<uint64_t>(m_seed));
@@ -196,7 +233,9 @@ void Pathfinder::applyInputsAt(PlayLayer* pl, int t) {
     while (m_nextToggle < m_toggles.size() && m_toggles[m_nextToggle] <= t) {
         if (m_toggles[m_nextToggle] == t) {
             m_held = !m_held;
+            m_injecting = true;
             pl->handleButton(m_held, 1, true);
+            m_injecting = false;
         }
         ++m_nextToggle;
     }
@@ -821,8 +860,8 @@ void Pathfinder::updateLabel(PlayLayer* pl) {
     auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - m_startTime).count();
     if (m_strategy == Strategy::Lookahead && m_phase == Phase::Search) {
         m_label->setString(fmt::format(
-            "Pathfinder: lookahead ({}s, round {})\nbest {:.2f}%  now {:.2f}%\ntries {} ({}/s)  step try {}/{}  rollback {}{}",
-            secs, m_rounds, m_bestPercent, percentOf(pl), m_attempts, m_attempts / std::max<int64_t>(1, secs),
+            "Pathfinder: {} for {}:{:02}\nbest {:.2f}%  now {:.2f}%\ntries {} ({}/s)  step {}/{}  back {}{}",
+            m_failedSteps > 3 ? "stuck, going back" : "searching", secs / 60, secs % 60, m_bestPercent, percentOf(pl), m_attempts, m_attempts / std::max<int64_t>(1, secs),
             m_try, m_laTries, m_backoff, exactAt(m_anchor) ? "  exact" : "").c_str());
         return;
     }

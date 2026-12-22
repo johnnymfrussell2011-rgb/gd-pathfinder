@@ -36,12 +36,28 @@ class $modify(PFGameLayer, GJBaseGameLayer) {
         auto& p = Pathfinder::get();
         if (p.active() && p.inDriver() && isThePlayLayer(this))
             p.afterStep(PlayLayer::get(), isLastTick);
+        else if (p.playing() && isThePlayLayer(this))
+            p.playbackStep(PlayLayer::get());
+    }
+
+    void handleButton(bool down, int button, bool isPlayer1) {
+        // your own clicks would throw the search or the playback off
+        if (Pathfinder::get().ignoreInput() && isThePlayLayer(this)) return;
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
 };
 
 class $modify(PFPlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         auto& p = Pathfinder::get();
+        if (p.playing()) {
+            // like a start position: nothing about this run gets saved
+            bool test = m_isTestMode;
+            m_isTestMode = true;
+            PlayLayer::destroyPlayer(player, object);
+            m_isTestMode = test;
+            return;
+        }
         if (!p.active() || object == m_anticheatSpike || (player != m_player1 && player != m_player2))
             return PlayLayer::destroyPlayer(player, object);
         // while searching a death only marks the run as failed; it gets rewound
@@ -49,19 +65,30 @@ class $modify(PFPlayLayer, PlayLayer) {
     }
 
     void levelComplete() {
-        if (Pathfinder::get().blockLevelComplete()) return;
+        auto& p = Pathfinder::get();
+        if (p.blockLevelComplete()) return;
+        // the end screen shows, but a played back path never counts as a completion;
+        // stays in test mode until the level restarts, the end screen saves too
+        if (p.playing()) m_isTestMode = m_fields->m_forcedTest = true;
         PlayLayer::levelComplete();
     }
 
+    struct Fields {
+        bool m_forcedTest = false;
+    };
+
     void resetLevel() {
+        if (m_fields->m_forcedTest) m_isTestMode = m_fields->m_forcedTest = false;
         PlayLayer::resetLevel();
         auto& p = Pathfinder::get();
+        p.playbackReset(this);
         if (!p.active()) p.clearCompleteBlock();
     }
 
     void onQuit() {
         auto& p = Pathfinder::get();
         if (p.active()) p.stop(nullptr);
+        p.stopPlayback(nullptr);
         p.clearCompleteBlock();
         PlayLayer::onQuit();
     }
@@ -70,7 +97,8 @@ class $modify(PFPlayLayer, PlayLayer) {
 class $modify(PFStats, GameStatsManager) {
     void incrementStat(char const* key, int amount) {
         // 1 = jumps, 2 = attempts: don't count the search's
-        if (Pathfinder::get().active() && key && (std::string_view(key) == "1" || std::string_view(key) == "2")) return;
+        auto& p = Pathfinder::get();
+        if ((p.active() || p.playing()) && key && (std::string_view(key) == "1" || std::string_view(key) == "2")) return;
         GameStatsManager::incrementStat(key, amount);
     }
 };
@@ -86,8 +114,26 @@ class $modify(PFPauseLayer, PauseLayer) {
         auto menu = CCMenu::create();
         menu->addChild(btn);
         menu->setPosition({spr->getScaledContentSize().width / 2.f + 10.f, 24.f});
+
+        bool playing = Pathfinder::get().playing();
+        if (playing || (!running && Pathfinder::get().hasPath(PlayLayer::get()))) {
+            auto playSpr = ButtonSprite::create(playing ? "Stop playback" : "Play path", "goldFont.fnt", "GJ_button_02.png", 0.7f);
+            auto play = CCMenuItemSpriteExtra::create(playSpr, this, menu_selector(PFPauseLayer::onPlayPath));
+            play->setPosition({(playSpr->getScaledContentSize().width - spr->getScaledContentSize().width) / 2.f, 32.f});
+            menu->addChild(play);
+        }
         menu->setID("pathfinder-menu"_spr);
         this->addChild(menu, 10);
+    }
+
+    void onPlayPath(CCObject*) {
+        auto pl = PlayLayer::get();
+        if (!pl) return;
+        auto& p = Pathfinder::get();
+        bool playing = p.playing();
+        this->onResume(nullptr);
+        if (playing) p.stopPlayback(pl);
+        else p.startPlayback(pl);
     }
 
     void onPathfinder(CCObject*) {

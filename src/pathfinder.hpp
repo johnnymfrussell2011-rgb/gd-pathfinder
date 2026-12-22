@@ -48,6 +48,15 @@ public:
     void onPlayerDestroyed() { m_died = true; }       // PlayLayer::destroyPlayer
     void updateLabel(PlayLayer* pl);
 
+    // Playback of the last path found on this level, at normal speed. Never counts as a completion.
+    bool playing() const { return m_playing; }
+    bool hasPath(PlayLayer* pl);
+    void startPlayback(PlayLayer* pl);
+    void stopPlayback(PlayLayer* pl);
+    void playbackReset(PlayLayer* pl);  // after PlayLayer::resetLevel
+    void playbackStep(PlayLayer* pl);   // after each physics step
+    bool ignoreInput() const { return (active() || m_playing) && !m_injecting; }
+
     void setInDriver(bool v) { m_inDriver = v; }
     bool inDriver() const { return m_inDriver; }
     bool blockLevelComplete() const { return active() || m_blockComplete; }
@@ -105,10 +114,14 @@ private:
     bool m_auto = true;
     bool m_flying = false;        // gamemode at the last death
 
+    bool m_playing = false;
+    bool m_injecting = false;     // the button press comes from the path, not the player
+
     // resuming
     bool m_resume = true;
     std::vector<int> m_farToggles;
-    std::string m_progressKey;
+    std::string m_progressKey; // empty = don't save progress
+    std::string m_pathKey;
     std::chrono::steady_clock::time_point m_lastSave;
 
     // stats put back when the search ends
@@ -190,6 +203,9 @@ private:
     bool loadProgress(PlayLayer* pl);
     void saveProgress();
     void clearProgress();
+    std::string levelKey(PlayLayer* pl) const;
+    void savePath(int endTick);
+    bool loadPath(PlayLayer* pl);
     void laBeginTry();
     void laEndTry(PlayLayer* pl, int end);
     void laFinishStep(PlayLayer* pl);
