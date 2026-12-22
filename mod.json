@@ -5,11 +5,11 @@
 		"mac": "2.2091",
 		"android": "2.2091"
 	},
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"id": "p1e2r.pathfinder",
 	"name": "Pathfinder",
 	"developer": "p1e2r",
-	"description": "Searches a classic level for inputs that beat it and exports them as a .gdr macro",
+	"description": "Searches a classic level for inputs that beat it and exports them as a .gdr/.gdr2 macro",
 	"settings": {
 		"toggle_pathfinder": {
 			"type": "keybind",
@@ -30,9 +30,15 @@
 				"Exhaustive"
 			],
 			"default": "Lookahead",
-			"description": "Lookahead: tries random click patterns ahead, keeps the one that survives longest, commits the first third of it, and rolls back further when stuck. It never gives up. Exhaustive: depth-first over single click timings near each death."
+			"description": "Lookahead: improves its best tries a bit at a time and rolls back further when stuck. It never gives up. Exhaustive: depth-first over single click timings near each death."
 		},
-		"lookahead_ticks": {
+		"resume": {
+			"type": "bool",
+			"name": "Resume",
+			"description": "Pick up where the last search on this level stopped. Starts over if the level was edited.",
+			"default": true
+		},
+		"lookahead_ticks_v3": {
 			"type": "int",
 			"name": "Lookahead: ticks ahead",
 			"description": "How far each try plans (240 = 1 second).",
@@ -40,15 +46,15 @@
 			"min": 60,
 			"max": 4800
 		},
-		"lookahead_tries": {
+		"lookahead_tries_v3": {
 			"type": "int",
 			"name": "Lookahead: tries per step",
-			"description": "Random click patterns tried before committing. Lower is faster per step but weaker on hard parts.",
-			"default": 300,
+			"description": "Click patterns tried before committing. Lower is faster per step but weaker on hard parts.",
+			"default": 200,
 			"min": 1,
 			"max": 5000
 		},
-		"lookahead_clicks": {
+		"lookahead_clicks_v3": {
 			"type": "int",
 			"name": "Lookahead: flips per try",
 			"description": "Button presses/releases in each random pattern.",
@@ -90,21 +96,26 @@
 			"min": 20,
 			"max": 100000
 		},
-		"exact_mode": {
-			"type": "bool",
-			"name": "Exact mode (slow)",
-			"description": "Rewind by restarting the level and replaying inputs instead of loading snapshots. Every try is bit-exact, but long levels get very slow.",
-			"default": false
+		"accuracy": {
+			"type": "string",
+			"name": "Accuracy",
+			"one-of": [
+				"Auto",
+				"Fast",
+				"Exact"
+			],
+			"default": "Auto",
+			"description": "Auto: rewinds with snapshots, checks them, and replays from the start where they can't be trusted. Fast: snapshots only. Exact: every try starts from the beginning; very slow on long levels."
 		},
 		"perf-title": {
 			"type": "title",
 			"name": "Performance"
 		},
-		"frame_budget_ms": {
+		"frame_budget_ms_v3": {
 			"type": "int",
 			"name": "Time per frame (ms)",
 			"description": "How long the search runs each rendered frame. Higher is faster but the game gets choppy.",
-			"default": 14,
+			"default": 33,
 			"min": 1,
 			"max": 200
 		},

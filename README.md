@@ -1,6 +1,6 @@
 # Pathfinder
 
-A Geode mod for **Geometry Dash 2.2091 / Geode 6.0.0-alpha.2** (Windows, macOS, Android64)
+A Geode mod for **Geometry Dash 2.2091 / Geode 6.1.0** (Windows, macOS, Android64)
 that searches a classic-mode level for a sequence of clicks that beats it and saves the
 result as a **`.gdr`** macro. Play the macro back with xdBot or any other bot that reads GDR.
 
@@ -15,7 +15,7 @@ MIT licensed. Not for the Geode index: Geode doesn't accept AI-written mods ther
    `<level>_pathfinder.gdr` to the save folder (default `{gd_dir}/macros`, the same one
    xdBot loads from).
 
-The search doesn't save deaths, percentages or a completion. It does count attempts.
+The search doesn't save deaths, percentages or a completion. Attempts and jumps are put back when it stops.
 
 ## How it works
 

@@ -1,3 +1,12 @@
+# v0.3.0
+- For Geode 6.1.0.
+- Lookahead learns from its best tries instead of only guessing at random, keeps what's left of a good try, and starts tries from snapshots close to where they change.
+- New **Accuracy** setting (replaces Exact mode). Auto checks the snapshots and replays from the start where they drift.
+- A committed path that dies on replay is rolled back properly.
+- Resume: stop a long search and continue later.
+- Also saves `.gdr2`, and copies it to Mega Hack's or Eclipse's replay folder if it finds one.
+- Tries no longer count towards attempts and jumps.
+
 # v0.2.0
 - New default **Lookahead** strategy (same approach as camila314/pathfinder, separate implementation, running the real game): random click patterns ahead, commit the best third, roll back further when stuck, restart instead of giving up. The old search is still there as **Exhaustive**.
 - Exhaustive: fix it getting stuck: it scans every timing in the window first and expands the ones that got furthest first, instead of diving into the first one that survived.

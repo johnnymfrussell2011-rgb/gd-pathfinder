@@ -5,11 +5,12 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
 set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 
-project(Pathfinder VERSION 0.1.0)
+project(Pathfinder VERSION 0.3.0)
 
 add_library(${PROJECT_NAME} SHARED
     src/main.cpp
     src/pathfinder.cpp
+    src/files.cpp
 )
 
 if (NOT DEFINED ENV{GEODE_SDK})
