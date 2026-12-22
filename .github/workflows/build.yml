@@ -12,15 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         config:
-        - name: macOS
-          os: macos-latest
-
         - name: Windows
           os: windows-latest
-
-        - name: Android64
-          os: ubuntu-latest
-          target: Android64
 
     name: ${{ matrix.config.name }}
     runs-on: ${{ matrix.config.os }}
@@ -43,7 +36,7 @@ jobs:
           bindings: geode-sdk/bindings
           # pinned: src/player_state.hpp is generated from this revision
           # (re-run tools/gen_player_state.py when bumping it)
-          bindings-ref: e9aaed407bd29fbf2fa91cc20d600be609ddc9aa
+          bindings-ref: 6a18740ca02332f6a2424fb14b8db39060717cb0
           build-config: Release
           combine: true
           target: ${{ matrix.config.target }}
@@ -87,4 +80,4 @@ jobs:
             --prerelease \
             --target "$GITHUB_SHA" \
             --title "Latest build (${GITHUB_SHA::7})" \
-            --notes "Pathfinder for GD 2.2091 / Geode 6.0.0-alpha.2. Built from ${GITHUB_SHA}. Drop the .geode into your Geode mods folder."
+            --notes "Pathfinder for GD 2.2091 / Geode 6.1.0. Built from ${GITHUB_SHA}. Drop the .geode into your Geode mods folder."
